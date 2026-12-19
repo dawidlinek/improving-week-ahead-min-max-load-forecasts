@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "improve_weekly_tso_forecasts"
 version = "1.0.0"
 description = "Weekly TSO load forecasting with ECMWF weather features (publication code)"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.15"  # pyGAM 0.12 supports Python up to 3.14
 dependencies = [
     "pandas",
     "numpy",
@@ -19,6 +19,8 @@ dependencies = [
     "earthkit-data",
     "xarray",
     "epftoolbox2>=2.3.0",
+    "statsmodels",
+    "pygam",
 ]
 
 [tool.setuptools]

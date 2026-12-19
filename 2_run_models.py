@@ -1,13 +1,14 @@
-"""Fit one rolling-window LassoCV per (country, scenario, week, horizon, target)
+"""Fit one rolling-window model per (country, forecaster, week, horizon, target)
 
 Reads:  data/features/data_{CC}.csv  (output of 1d_prepare_features.py)
 Writes: models/{CC}_direct.csv        one row per (run_date, horizon 3-9, target min/max)
-        models/{CC}_direct_coefs.csv  one row per (fit, nonzero term)
+        models/{CC}_direct_coefs.csv  one row per (fit, nonzero term), none for the GAM
         models/{CC}_direct_fits.csv   one row per fit (alpha, sparsity, target scaling)
 
 The forecast file has run_date, target_date, horizon, target, actual,
-tso_prediction (the A31 week-ahead benchmark), and one {scenario}_prediction
-column per scenario and per BENCHMARKS entry (unbiased, expert).
+tso_prediction (the A31 week-ahead benchmark), and one {name}_prediction
+column per scenario (LassoCV) and per BENCHMARKS entry (unbiased, expert and
+the GAM on every weather specification).
 
 Usage: python 2_run_models.py [--countries PT DE ...]
 """
@@ -21,12 +22,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
+from pygam import LinearGAM, l, s
 from sklearn.linear_model import LassoCV, LinearRegression
 from sklearn.preprocessing import StandardScaler
 
 from country_config import COUNTRIES
 from model_config import (TRAINING_WINDOW, TEST_START, TEST_END, HORIZONS, TARGETS, EXTREME, TSO_EXTREME,
-                          SCENARIOS, BENCHMARKS, expand_target)
+                          SCENARIOS, BENCHMARKS, GAM_LINEAR, GAM_SPLINES, GAM_LAM_LIN, GAM_LAM_S,
+                          expand_horizon, expand_target)
 
 ROOT         = Path(__file__).parent
 FEATURES_DIR = ROOT / "data" / "features"
@@ -49,6 +52,23 @@ def lasso_coefficients(model, scaler_x, scaler_y, columns) -> list[tuple[str, fl
     beta = w[nz] * y_std / scaler_x.scale_[nz]
     intercept = y_mean - float(np.dot(beta, scaler_x.mean_[nz]))
     return [("intercept", intercept, 0.0)] + [(columns[j], float(b), float(w[j])) for j, b in zip(nz, beta)]
+
+
+def gam_gcv(x: np.ndarray, y: np.ndarray, is_spline: list[bool]) -> LinearGAM:
+    """The GAM with ridge-penalized linear terms and P-spline terms whose two penalties have the lowest GCV,
+    searched coordinate-wise: the linear one with the spline one at 1, then the spline one, then the linear one again."""
+    fitted: dict[tuple[float, float], LinearGAM] = {}
+
+    def gcv(lam_lin: float, lam_s: float) -> float:
+        if (lam_lin, lam_s) not in fitted:
+            terms = [l(j, lam=lam_lin) for j, sp in enumerate(is_spline) if not sp] + [s(j, n_splines=GAM_SPLINES, lam=lam_s) for j, sp in enumerate(is_spline) if sp]
+            fitted[(lam_lin, lam_s)] = LinearGAM(sum(terms[1:], terms[0])).fit(x, y)
+        return fitted[(lam_lin, lam_s)].statistics_["GCV"]
+
+    a = min(GAM_LAM_LIN, key=lambda v: gcv(v, 1.0))
+    b = min(GAM_LAM_S, key=lambda v: gcv(a, v))
+    a = min(GAM_LAM_LIN, key=lambda v: gcv(v, b))
+    return fitted[(a, b)]
 
 
 def fit_scenario(df: pd.DataFrame, template: list[str], estimator: str = "lasso"):
@@ -104,6 +124,14 @@ def fit_scenario(df: pd.DataFrame, template: list[str], estimator: str = "lasso"
                     model.fit(train_x[valid], train_y[valid])
                     pred = float(model.predict(test_x)[0])
                     fitted = [("intercept", float(model.intercept_), NAN)] + [(p, float(c), NAN) for p, c in zip(train_x.columns, model.coef_)]
+                elif estimator == "gam":
+                    mu, sd = train_x.mean(), train_x.std().replace(0, 1.0)
+                    y_mean, y_std = train_y[valid].mean(), train_y[valid].std()
+                    linear = set(expand_horizon(GAM_LINEAR, hz))
+                    is_spline = [c not in linear and train_x[c].nunique() >= 2 * GAM_SPLINES for c in train_x.columns]
+                    model = gam_gcv(((train_x - mu) / sd).to_numpy()[valid], ((train_y[valid] - y_mean) / y_std).to_numpy(), is_spline)
+                    pred = float(model.predict(((test_x - mu) / sd).to_numpy())[0] * y_std + y_mean)
+                    fitted = []
                 else:
                     scaler_y   = StandardScaler()
                     train_y_sc = scaler_y.fit_transform(train_y[valid].values.reshape(-1, 1)).ravel()
@@ -128,7 +156,7 @@ def fit_scenario(df: pd.DataFrame, template: list[str], estimator: str = "lasso"
                 coefs += [{**ident, "term": t, "beta": b, "beta_std": bs} for t, b, bs in fitted]
                 y_valid = train_y[valid].values
                 fits.append({**ident, "estimator": estimator, "alpha": alpha,
-                             "n_nonzero": sum(t != "intercept" for t, _, _ in fitted),
+                             "n_nonzero": sum(t != "intercept" for t, _, _ in fitted) if fitted else NAN,
                              "n_train": int(valid.sum()),
                              "y_mean": float(y_valid.mean()), "y_std": float(y_valid.std())})
 

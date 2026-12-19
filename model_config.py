@@ -63,22 +63,38 @@ DAILY_EXT = [
 BASE_PREDICTORS = CALENDAR_CORE + LAGS_FULL + DAILY_EXT
 
 
-REGIONAL_NWP = (BASE_PREDICTORS + [REGION_AVG.format(var=v, hz="{hz}") for v in ECMWF_VARS]
-                + [REGION_TP, REGION_HDD, REGION_CDD])
+# The weather design crosses spatial coverage (the capital's grid point or the mean over all regions) with four
+# variable sets: temperature alone, with heating and cooling degree days, with the five other ECMWF variables and
+# precipitation, and all nine together.
+def weather_sets(avg: str, tp: str, hdd: str, cdd: str) -> dict[str, list[str]]:
+    t, dd = [avg.format(var="2t", hz="{hz}")], [hdd, cdd]
+    other = [avg.format(var=v, hz="{hz}") for v in ECMWF_VARS if v != "2t"] + [tp]
+    return {"temperature": t, "temperature_dd": t + dd, "nwp_nodd": t + other, "nwp": t + other + dd}
+
+
+WEATHER_SPECS = {
+    **{f"capital_{k}": v for k, v in weather_sets(CAPITAL_AVG, CAPITAL_TP, CAPITAL_HDD, CAPITAL_CDD).items()},
+    **{f"regional_{k}": v for k, v in weather_sets(REGION_AVG, REGION_TP, REGION_HDD, REGION_CDD).items()},
+}
+REGIONAL_NWP = BASE_PREDICTORS + WEATHER_SPECS["regional_nwp"]
 
 # The reduced predictor set drops the two blocks whose coefficients flip sign  most between countries and weeks: the 36 hourly TSO leads and every hourly  load lag except the most recent one.
 TSO_LEAD_BLOCK = [*[TSO_LEAD.format(h=h) for h in FORECAST_LEAD_HOURS], "load_forecast"]
 HOURLY_LAGS_PAST_FIRST = [LOAD_LAG.format(h=h) for h in ACTUAL_LAG_HOURS if h > 1]
 
 SCENARIOS = {
-    "base":                 BASE_PREDICTORS,
-    "capital_temperature":  BASE_PREDICTORS + [CAPITAL_TEMP],
-    "regional_temperature": BASE_PREDICTORS + [REGION_AVG.format(var="2t", hz="{hz}")],
-    "capital_nwp":          BASE_PREDICTORS + [CAPITAL_AVG.format(var=v, hz="{hz}") for v in ECMWF_VARS]
-                            + [CAPITAL_TP, CAPITAL_HDD, CAPITAL_CDD],
-    "regional_nwp":         REGIONAL_NWP,
+    "base": BASE_PREDICTORS,
+    **{name: BASE_PREDICTORS + cols for name, cols in WEATHER_SPECS.items()},
     "regional_nwp_lag1_no_tso": [p for p in REGIONAL_NWP if p not in set(TSO_LEAD_BLOCK) | set(HOURLY_LAGS_PAST_FIRST)],
 }
+
+# The GAM benchmark (Section 4.2 of the article) is fitted on each weather specification: the base predictors as
+# ridge-penalized linear terms with an intercept in place of the Monday dummy, each weather input as a cubic P-spline
+# with a 2nd-derivative penalty (pyGAM's defaults for l() and s() terms).
+GAM_LINEAR   = [p for p in BASE_PREDICTORS if p != "is_monday_d+{hz}"]
+GAM_SPLINES  = 10
+GAM_LAM_LIN  = (1.0, 10.0, 100.0, 1000.0, 10000.0)   # GCV grid of the ridge penalty on the linear terms
+GAM_LAM_S    = (0.01, 0.1, 1.0, 10.0, 100.0)         # GCV grid of the penalty shared by the splines
 
 TARGETS = ("min", "max")                     
 
@@ -96,6 +112,7 @@ BENCHMARKS = {
                        *[EXTREME_LAG.format(key="{key}", h=h) for h in BENCH_LAG_DAYS],
                        CAPITAL_TEMP],
     },
+    **{f"gam_{name}": {"estimator": "gam", "predictors": GAM_LINEAR + cols} for name, cols in WEATHER_SPECS.items()},
 }
 
 

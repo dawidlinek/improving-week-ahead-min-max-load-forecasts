@@ -6,7 +6,7 @@ Writes: results/extremes_errors.csv  one row per (country, forecaster, target,
 
 Forecasters:
   tso                  the TSO's A31 week-ahead daily min/max forecast
-  direct_{scenario}    the min/max regressions and the two benchmarks
+  direct_{scenario}    the min/max regressions and the benchmarks (unbiased, expert, GAMs)
 
 The truth is the daily min/max of the 15-min load, which is what the TSO
 measures and publishes against.

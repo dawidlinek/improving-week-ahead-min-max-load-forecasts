@@ -14,6 +14,10 @@ with the 24h split swapped for a 7-horizon one, and with ONE deliberate
 departure: the variance of the mean loss differential is the Newey-West
 heteroskedasticity and autocorrelation consistent estimator (Bartlett kernel,
 truncation lag of 4 weeks), not the package's i.i.d. sample variance.
+
+p_value_hac_bh adjusts p_value_hac with the Benjamini-Hochberg (1995) procedure
+of statsmodels over all cells of one forecaster (280 with 20 markets), the
+article's test.
 """
 
 import argparse
@@ -22,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.stats import norm as norm_dist
+from statsmodels.stats.multitest import multipletests
 
 from country_config import COUNTRIES
 from model_config import BENCHMARKS, SCENARIOS, TARGETS
@@ -30,7 +35,7 @@ ROOT       = Path(__file__).parent
 MODELS_DIR = ROOT / "models"
 OUT_DIR    = ROOT / "results"
 
-FORECASTERS = list(BENCHMARKS) + list(SCENARIOS)   # unbiased, expert, then the scenarios
+FORECASTERS = list(BENCHMARKS) + list(SCENARIOS)   # unbiased, expert, the GAMs, then the scenarios
 HAC_LAGS    = 4                                    # weeks of dependence in the Newey-West variance
 
 
@@ -118,12 +123,16 @@ def main() -> None:
         return
 
     out = pd.concat(tables, ignore_index=True)
+    out["p_value_hac_bh"] = out.groupby("forecaster")["p_value_hac"].transform(lambda p: multipletests(p, method="fdr_bh")[1])
     path = OUT_DIR / f"dm_significance{suffix}.csv"
     out.to_csv(path, index=False, float_format="%.4f")
     print(f"saved {path}  ({len(out)} rows)")
     for thresh in (0.10, 0.05, 0.01):
         k = int((out["p_value_hac"] < thresh).sum())
         print(f"  p<{thresh:.2f}: {k}/{len(out)} cells ({100 * k / len(out):.1f}%)")
+    print("  significant at 5% after Benjamini-Hochberg, per forecaster:")
+    for forecaster, p in out.groupby("forecaster", sort=False)["p_value_hac_bh"]:
+        print(f"    {forecaster}: {(p < 0.05).sum()}/{len(p)}")
 
 
 if __name__ == "__main__":
